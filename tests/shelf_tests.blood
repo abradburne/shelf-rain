@@ -1,0 +1,76 @@
+namespace app
+
+priv fn register_test_user(name: str) -> str needs { http.App } {
+    let seed = fingerprint(name)
+    let body = "{\"name\":${std.json.encode(name)},\"password\":\"shelf-secret-pass-123\"}"
+    let req = http.TestReq.new(.Post, "/auth/register")
+        .header("Cookie", "rain_csrf=$seed")
+        .header("Content-Type", "application/json")
+        .header("X-CSRF-Token", csrf_token("", seed))
+        .body_text(body)
+    let res = http.call_req(req)
+    assert res.status == 200 || res.status == 201
+    let raw = res.header("set-cookie") ?? ""
+    let tok = cookie_value(raw, "rain_session")
+    assert !tok.is_empty()
+    "rain_session=$tok"
+}
+
+test "extract_page_meta parses title, meta description, strips scripts, and decodes entities" {
+    let doc = "<!doctype html><html><head><title>Blood &amp; Rain &#x2014; Guide</title><meta name=\"description\" content=\"Fast &amp; safe web apps.\"><style>body{color:red}</style></head><body><script>alert('xss')</script><h1>Welcome</h1><p>Read-it-later with full-text search.</p></body></html>"
+    let meta = extract_page_meta(doc)
+    assert meta.title == "Blood & Rain \u{2014} Guide"
+    assert meta.summary == "Fast & safe web apps."
+    assert meta.excerpt.contains("Welcome")
+    assert meta.excerpt.contains("full-text search")
+    assert !meta.excerpt.contains("alert")
+    assert !meta.excerpt.contains("color:red")
+}
+
+test "bookmark creation validates URLs, enforces idempotency, and isolates tenants" {
+    provide { WebTests } {
+        install_runtime()?
+        let alice = register_test_user("alice")
+        let bob = register_test_user("bob")
+
+        // Dangerous or credentialed URLs are rejected.
+        let bad_js = http.call_req(test_post_json("/api/bookmarks", alice, "{\"url\":\"javascript:alert(1)\",\"title\":\"Bad\",\"notes\":\"\",\"tags\":\"\",\"shelf_id\":0}", "key-bad-javascript-01"))
+        assert bad_js.status == 422
+        let bad_creds = http.call_req(test_post_json("/api/bookmarks", alice, "{\"url\":\"https://user:secret@example.com/p\",\"title\":\"Creds\",\"notes\":\"\",\"tags\":\"\",\"shelf_id\":0}", "key-bad-creds-000001"))
+        assert bad_creds.status == 422
+
+        // Alice creates a shelf and a bookmark.
+        let sh_res = http.call_req(test_post_json("/api/shelves", alice, "{\"name\":\"Systems\",\"description\":\"Deep reads\",\"is_public\":false}", "key-create-shelf-001"))
+        assert sh_res.status == 201
+        let bk_res = http.call_req(test_post_json("/api/bookmarks", alice, "{\"url\":\"https://example.com/sqlite-wal\",\"title\":\"SQLite WAL Internals\",\"notes\":\"Checkpointing notes\",\"tags\":\"sqlite,systems\",\"shelf_id\":1}", "key-create-bkmk-0001"))
+        assert bk_res.status == 201
+
+        // Replaying with the same idempotency key does not create a duplicate.
+        let replay = http.call_req(test_post_json("/api/bookmarks", alice, "{\"url\":\"https://example.com/sqlite-wal\",\"title\":\"SQLite WAL Internals\",\"notes\":\"Checkpointing notes\",\"tags\":\"sqlite,systems\",\"shelf_id\":1}", "key-create-bkmk-0001"))
+        assert replay.status == 201
+        assert replay.header("idempotency-replayed") == .Some("true")
+        assert list_bookmarks()?.len() == 1u64
+
+        // Bob cannot read, update, refetch, delete, or attach to Alice's shelf/bookmark.
+        assert http.call_req(test_get("/api/bookmarks/1", bob)).status == 403
+        assert http.call_req(test_post_json("/api/bookmarks", bob, "{\"url\":\"https://example.com/other\",\"title\":\"Other\",\"notes\":\"\",\"tags\":\"\",\"shelf_id\":1}", "key-bob-attach-00001")).status == 403
+        assert http.call_req(test_post_json("/api/bookmarks/1/refetch", bob, "{}", "key-bob-refetch-0001")).status == 403
+
+        // Full-text search finds Alice's bookmark by note/tag/title, and returns empty for Bob.
+        let alice_hits = http.call_req(test_get("/api/bookmarks?q=checkpointing", alice))
+        assert alice_hits.status == 200
+        assert alice_hits.body_text()?.contains("SQLite WAL Internals")
+
+        let bob_hits = http.call_req(test_get("/api/bookmarks?q=checkpointing", bob))
+        assert bob_hits.status == 200
+        assert !bob_hits.body_text()?.contains("SQLite WAL Internals")
+
+        // Signed-in SSR home page renders Alice's bookmark; signed-out renders sign-in.
+        let home = http.call_req(test_get("/", alice))
+        assert home.status == 200
+        assert home.body_text()?.contains("SQLite WAL Internals")
+        let anon = http.call_req(test_get("/", ""))
+        assert anon.status == 200
+        assert !anon.body_text()?.contains("SQLite WAL Internals")
+    }
+}

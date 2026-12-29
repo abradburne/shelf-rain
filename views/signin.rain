@@ -1,0 +1,17 @@
+<div class="auth-wrap">
+  <div class="auth-card">
+    <h1>Shelf</h1>
+    <p>Personal read-it-later library with SSRF-safe archiving, instant full-text search, and shareable shelves.</p>
+    <form method="post" action="/auth/login" data-rain-form>
+      {+csrf}
+      <label for="login-name">Account name</label>
+      <input id="login-name" class="input" name="name" autocomplete="username" required>
+      <label for="login-pass">Password</label>
+      <input id="login-pass" class="input" name="password" type="password" autocomplete="current-password" required>
+      <div class="auth-actions">
+        <button class="btn btn-primary" type="submit">Sign in</button>
+        {+signup_form}
+      </div>
+    </form>
+  </div>
+</div>

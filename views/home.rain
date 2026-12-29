@@ -1,0 +1,94 @@
+<div class="shell" data-shelf-app="1">
+  <aside class="side">
+    <div class="brand">
+      <h1>Shelf</h1>
+      <small>{@user_name}</small>
+    </div>
+
+    <div class="nav-group">
+      <h2>Library</h2>
+      <nav class="nav-list">
+        <a class="{@cls_all}" href="/">All saved</a>
+        <a class="{@cls_inbox}" href="/?view=inbox">Inbox</a>
+        <a class="{@cls_unread}" href="/?view=unread">Unread</a>
+        <a class="{@cls_starred}" href="/?view=starred">Starred</a>
+        <a class="{@cls_archived}" href="/?view=archived">Archived</a>
+        <a class="{@cls_broken}" href="/?view=broken">Broken links</a>
+      </nav>
+    </div>
+
+    <div class="nav-group">
+      <h2>Shelves</h2>
+      <nav class="nav-list">
+        {#each shelves:ShelfItem as sh}
+          <a class="{@sh.nav_class}" href="/?shelf_id={@sh.id:i64}">
+            <span>{@sh.name}</span>
+            {#if sh.is_public}<small>public</small>{/if}
+          </a>
+        {/each}
+      </nav>
+      <form id="new-shelf-form" class="shelf-form">
+        <input id="new-shelf-name" class="input" type="text" placeholder="New shelf..." maxlength="80" required>
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </div>
+
+    {#if has_tags}
+    <div class="nav-group">
+      <h2>Tags</h2>
+      <div class="tag-cloud">
+        {#each tags as tg}
+          <a class="tag-pill" href="/?tag={@tg}">#{@tg}</a>
+        {/each}
+      </div>
+    </div>
+    {/if}
+
+    <div class="bookmarklet-box">
+      <div><span id="live-dot" class="live-dot"></span><span id="live-label">Live sync ready</span></div>
+      <div id="bookmarklet-slot"></div>
+      <div style-note="logout">{+logout}</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <form class="search-form" method="get" action="/">
+        <input class="input" type="search" name="q" value="{@query}" placeholder="Full-text search titles, URLs, notes, archived text...">
+        <button class="btn" type="submit">Search</button>
+        {#if has_filter}<a class="btn btn-ghost" href="/">Clear</a>{/if}
+      </form>
+      <small>{@count:i64} saved</small>
+    </div>
+
+    <form id="quick-save-form" class="quick-save">
+      <div class="quick-row">
+        <input id="save-url" class="input" type="url" name="url" value="{@prefill_url}" placeholder="https://example.com/article" required>
+        <input id="save-title" class="input" type="text" name="title" value="{@prefill_title}" placeholder="Title (auto-fetched)">
+        <input id="save-tags" class="input" type="text" name="tags" placeholder="tags, comma-separated">
+        <button class="btn btn-primary" type="submit">Save link</button>
+      </div>
+      <div class="quick-extra">
+        <input id="save-notes" class="input" type="text" name="notes" placeholder="Optional personal notes or highlights...">
+        <select id="save-shelf" class="select" name="shelf_id">
+          <option value="0">Inbox (no shelf)</option>
+          {#each shelves:ShelfItem as sh}
+            <option value="{@sh.id:i64}">{@sh.name}</option>
+          {/each}
+        </select>
+      </div>
+    </form>
+
+    {#if has_bookmarks}
+    <section class="cards" id="bookmark-list">
+      {#each bookmarks:BookmarkCard as item}
+        {>bookmark_card item=@item}
+      {/each}
+    </section>
+    {#else}
+    <div class="empty">
+      <p>No bookmarks match this view yet. Paste a URL above to save and archive it.</p>
+    </div>
+    {/if}
+  </main>
+</div>

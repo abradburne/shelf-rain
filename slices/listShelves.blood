@@ -1,0 +1,15 @@
+// Rain vertical slice for GET /api/shelves (listShelves)
+namespace app
+
+priv fn allow_listShelves(user: Principal, _req: http.Request) -> bool needs { sql.Db } fails { sql.Error } {
+    user.id > 0
+}
+
+priv fn handle_listShelves(_user: Principal, _req: http.Request) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let actor = Authorized.actor()
+    let q = ShelfQuery {}
+    q.eq_owner_id(actor.id)
+    q.order_id(false)
+    let items = q.all()?
+    http.Response.json(200, items)
+}

@@ -1,0 +1,75 @@
+namespace app
+
+// Shared pure helpers for Shelf: URL normalization, slug generation, and tag cleanup.
+
+priv fn slugify(raw: str) -> str {
+    let lower = std.text.lower(raw.trim())
+    let out = ""
+    let prev_dash = false
+    for i in 0u64..lower.len() {
+        let b = lower.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            out.push(std.text.from_utf8([b]) ?? "")
+            prev_dash = false
+        } else if !prev_dash && !out.is_empty() {
+            out.push("-")
+            prev_dash = true
+        }
+        if out.len() >= 48u64 { break }
+    }
+    while out.ends_with("-") {
+        out = out[..out.len() - 1u64].clone()
+    }
+    if out.is_empty() { return "shelf" }
+    out
+}
+
+priv fn normalize_tags(raw: str) -> str {
+    let parts = std.text.split(raw, ",")
+    let clean: Vec<str> = []
+    for part in parts {
+        let t = std.text.lower(part.trim())
+        if !t.is_empty() && t.len() <= 32u64 && !clean.contains(t) {
+            clean.push(t)
+        }
+        if clean.len() >= 12u64 { break }
+    }
+    std.text.join(clean, ",")
+}
+
+priv fn domain_of_url(raw: str) -> str {
+    let rest = if raw.starts_with("https://") {
+        raw[8u64..].clone()
+    } else if raw.starts_with("http://") {
+        raw[7u64..].clone()
+    } else {
+        raw.clone()
+    }
+    let host = if (try std.text.split_once(rest, "/")) is .Ok(p) { p.before.clone() } else { rest }
+    let no_port = if (try std.text.split_once(host, ":")) is .Ok(p) { p.before.clone() } else { host }
+    if no_port.starts_with("www.") { return no_port[4u64..].clone() }
+    no_port
+}
+
+priv fn has_tag(tags_csv: str, target: str) -> bool {
+    let want = std.text.lower(target.trim())
+    if want.is_empty() { return false }
+    for part in std.text.split(tags_csv, ",") {
+        if std.text.lower(part.trim()) == want { return true }
+    }
+    false
+}
+
+priv fn unique_tags_for_owner(bookmarks: Vec<Bookmark>) -> Vec<str> {
+    let tags: Vec<str> = []
+    for b in bookmarks {
+        for part in std.text.split(b.tags, ",") {
+            let t = part.trim().clone()
+            if !t.is_empty() && !tags.contains(t) {
+                tags.push(t)
+            }
+        }
+    }
+    tags.sort()
+    tags
+}

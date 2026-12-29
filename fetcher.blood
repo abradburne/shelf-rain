@@ -1,0 +1,220 @@
+namespace app
+
+// SSRF-safe URL metadata & readable excerpt fetcher powered by `blood-fetch`
+// and Blood 0.0.25's first-party `pkg/html` (`html.decode_entities`).
+
+@derive(Eq, Show)
+priv struct PageMeta {
+    title: str,
+    summary: str,
+    excerpt: str,
+}
+
+priv fn collapse_ws(raw: str, max_len: u64) -> str {
+    let out = ""
+    let in_ws = true
+    let i = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            if !in_ws && out.len() < max_len {
+                out.push(" ")
+                in_ws = true
+            }
+            i += 1u64
+        } else {
+            if out.len() >= max_len { break }
+            if b < 128u8 {
+                out.push(std.text.from_utf8([b]) ?? "")
+                i += 1u64
+            } else {
+                let next_i = i + 1u64
+                while next_i < n && (raw.byte(next_i) & 0xc0u8) == 0x80u8 { next_i += 1u64 }
+                out.push(raw[i..next_i].clone())
+                i = next_i
+            }
+            in_ws = false
+        }
+    }
+    out.trim().clone()
+}
+
+priv fn find_tag_inner(doc: str, lower: str, open_tag: str, close_tag: str) -> str {
+    let start = std.text.find(lower, open_tag) ?? return ""
+    let gt_rel = std.text.find(lower[start..], ">") ?? return ""
+    let body_start = start + gt_rel + 1u64
+    let end_rel = std.text.find(lower[body_start..], close_tag) ?? return ""
+    doc[body_start..(body_start + end_rel)].clone()
+}
+
+priv fn extract_meta_content(doc: str, lower: str, attr_needle: str) -> str {
+    let pos = std.text.find(lower, attr_needle) ?? return ""
+    // Find enclosing <meta ...>
+    let tag_start = pos
+    while tag_start > 0u64 && lower.byte(tag_start) != 60u8 { tag_start -= 1u64 }
+    let gt_rel = std.text.find(lower[tag_start..], ">") ?? return ""
+    let tag = doc[tag_start..(tag_start + gt_rel + 1u64)].clone()
+    let tag_lower = lower[tag_start..(tag_start + gt_rel + 1u64)].clone()
+    let cpos = std.text.find(tag_lower, "content=") ?? return ""
+    let after = cpos + 8u64
+    if after >= tag.len() { return "" }
+    let quote = tag.byte(after)
+    if quote != 34u8 && quote != 39u8 { return "" }
+    let val_start = after + 1u64
+    let end = val_start
+    while end < tag.len() && tag.byte(end) != quote { end += 1u64 }
+    tag[val_start..end].clone()
+}
+
+priv fn strip_html_text(doc: str, max_len: u64 = 1800u64) -> str {
+    let lower = std.text.lower(doc)
+    let out = ""
+    let i = 0u64
+    let n = doc.len()
+    let in_tag = false
+    while i < n && out.len() < max_len * 2u64 {
+        if !in_tag && doc.byte(i) == 60u8 {
+            if lower[i..].starts_with("<script") {
+                if (try std.text.find(lower[i..], "</script>")) is .Ok(rel) {
+                    i = i + rel + 9u64
+                    continue
+                }
+            } else if lower[i..].starts_with("<style") {
+                if (try std.text.find(lower[i..], "</style>")) is .Ok(rel) {
+                    i = i + rel + 8u64
+                    continue
+                }
+            }
+            in_tag = true
+            out.push(" ")
+            i += 1u64
+            continue
+        }
+        if in_tag {
+            if doc.byte(i) == 62u8 { in_tag = false }
+            i += 1u64
+            continue
+        }
+        let b = doc.byte(i)
+        if b < 128u8 {
+            out.push(std.text.from_utf8([b]) ?? "")
+        } else {
+            // Copy multi-byte UTF-8 sequence intact.
+            let next_i = i + 1u64
+            while next_i < n && (doc.byte(next_i) & 0xc0u8) == 0x80u8 { next_i += 1u64 }
+            out.push(doc[i..next_i].clone())
+            i = next_i
+            continue
+        }
+        i += 1u64
+    }
+    collapse_ws(html.decode_entities(out), max_len)
+}
+
+priv fn extract_page_meta(doc: str) -> PageMeta {
+    let lower = std.text.lower(doc)
+    let raw_title = find_tag_inner(doc, lower, "<title", "</title>")
+    let title = collapse_ws(html.decode_entities(raw_title), 180u64)
+
+    let raw_desc = extract_meta_content(doc, lower, "name=\"description\"")
+    if raw_desc.is_empty() { raw_desc = extract_meta_content(doc, lower, "property=\"og:description\"") }
+    if raw_desc.is_empty() { raw_desc = extract_meta_content(doc, lower, "name='description'") }
+    let summary = collapse_ws(html.decode_entities(raw_desc), 320u64)
+
+    let body_html = find_tag_inner(doc, lower, "<body", "</body>")
+    let source = if body_html.is_empty() { doc.clone() } else { body_html }
+    let excerpt = strip_html_text(source, 1600u64)
+    PageMeta { title, summary, excerpt }
+}
+
+// Fetch a single bookmark's URL outside any DB transaction using SSRF-safe `blood-fetch`,
+// then update Bookmark + FTS5 + live_change in a short write transaction.
+priv fn fetch_and_enrich_bookmark(bookmark_id: i64, allow_private: bool = false) -> bool
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { sql.Error }
+{
+    let .Some(b) = find_bookmarks(bookmark_id)? else { return false }
+    let cfg = fetch.Config {
+        user_agent: "shelf-rain/0.1 (+https://bloodrain.dev)",
+        allow_private: allow_private,
+        max_bytes: 1_500_000u64,
+        connect_ms: 8_000u64,
+        timeout_ms: 15_000u64,
+        max_redirects: 5u64,
+    }
+    let hosts: Vec<str> = []
+    let now = web_now()
+    let outcome = try {
+        let resp = fetch.get(cfg, b.url, mut hosts)?
+        let meta = extract_page_meta(resp.text())
+        (true, 200i64, meta, "")
+    } catch {
+        err => {
+            let code: i64 = match (err) {
+                fetch.Error.Status { status, .. } => status.to_i64(),
+                _ => 0i64,
+            }
+            let status_label = if err.transient() { "error" } else { "broken" }
+            (false, code, PageMeta { title: "", summary: "", excerpt: "" }, status_label)
+        },
+    }
+    let (ok, http_status, meta, fail_label) = outcome
+    let next_title = if !meta.title.is_empty() && (b.title.is_empty() || b.title == b.url || b.title == domain_of_url(b.url)) {
+        meta.title.clone()
+    } else if b.title.is_empty() {
+        domain_of_url(b.url)
+    } else {
+        b.title.clone()
+    }
+    let next_summary = if !meta.summary.is_empty() { meta.summary.clone() } else { b.summary.clone() }
+    let next_excerpt = if !meta.excerpt.is_empty() { meta.excerpt.clone() } else { b.excerpt.clone() }
+    let next_status = if ok { "ok" } else { fail_label }
+
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let tx_id = tx.id()
+        provide { sql.InTx(tx_id) } {
+            let updated = save_bookmarks(.Some(b.id), DraftBookmark {
+                owner_id: b.owner_id,
+                shelf_id: b.shelf_id,
+                url: b.url.clone(),
+                title: next_title.clone(),
+                summary: next_summary.clone(),
+                excerpt: next_excerpt.clone(),
+                notes: b.notes.clone(),
+                tags: b.tags.clone(),
+                is_read: b.is_read,
+                is_starred: b.is_starred,
+                is_archived: b.is_archived,
+                fetch_status: next_status.clone(),
+                http_status: http_status,
+                fetched_at: now,
+                created_at: b.created_at,
+            })?
+            if updated is .Some(saved) {
+                fts_upsert_bookmark(saved)?
+                let _ = live_change([0i64], [saved.owner_id])?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn fetch_pending_batch(limit: i64 = 10, allow_private: bool = false) -> i64
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { sql.Error }
+{
+    let rows = sql"SELECT id FROM bookmarks WHERE fetch_status = 'pending' ORDER BY created_at ASC LIMIT $limit".query_as<IdRow>()?
+    let ids: Vec<i64> = []
+    for row in rows { ids.push(row.id) }
+    let processed = 0i64
+    for id in ids {
+        if fetch_and_enrich_bookmark(id, allow_private)? {
+            processed += 1i64
+        }
+    }
+    processed
+}

@@ -1,0 +1,52 @@
+namespace app
+
+// Seed disposable rows and supply valid JSON bodies for `rain audit` & `rain probe`.
+priv fn replay_fixture(method: str, pattern: str, _cookie: str, _status: i64) -> str
+    needs { http.App, sql.Db, Sessions, std.sys.Clock, std.sys.Random } fails { sql.Error }
+{
+    ensure_fts()?
+    if find_shelfs(1)? is .None {
+        let _ = save_shelfs(.None, DraftShelf {
+            owner_id: 1,
+            name: "Reading List",
+            slug: "reading-list",
+            description: "Saved articles",
+            is_public: false,
+            created_at: 100,
+        })?
+    }
+    if find_bookmarks(1)? is .None {
+        let saved = save_bookmarks(.None, DraftBookmark {
+            owner_id: 1,
+            shelf_id: 1,
+            url: "https://example.com/guide",
+            title: "Example Guide",
+            summary: "A concise guide",
+            excerpt: "Full text excerpt for FTS5 search",
+            notes: "Great reference",
+            tags: "systems,web",
+            is_read: false,
+            is_starred: true,
+            is_archived: false,
+            fetch_status: "ok",
+            http_status: 200,
+            fetched_at: 100,
+            created_at: 100,
+        })?
+        if saved is .Some(b) { fts_upsert_bookmark(b)? }
+    }
+    if method == "GET" || method == "HEAD" || method == "DELETE" { return "" }
+    if pattern == "/api/shelves" {
+        return "{\"name\":\"New Shelf\",\"description\":\"Notes\",\"is_public\":false}"
+    }
+    if pattern == "/api/shelves/{id}" {
+        return "{\"name\":\"Renamed Shelf\",\"description\":\"Updated\",\"is_public\":true}"
+    }
+    if pattern == "/api/bookmarks" {
+        return "{\"url\":\"https://example.com/post\",\"title\":\"New Post\",\"notes\":\"Read soon\",\"tags\":\"blood,rain\",\"shelf_id\":1}"
+    }
+    if pattern == "/api/bookmarks/{id}" {
+        return "{\"title\":\"Updated Guide\",\"notes\":\"Reviewed\",\"tags\":\"systems\",\"shelf_id\":1,\"is_read\":true,\"is_starred\":true,\"is_archived\":false}"
+    }
+    "{}"
+}

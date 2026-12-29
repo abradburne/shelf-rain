@@ -1,0 +1,105 @@
+namespace app
+
+// Pure-SQLite full-text search index over Bookmark content (works with Blood's
+// pure-Blood `bsqlite` engine without requiring C FTS5 virtual table extensions).
+// Every query scopes by `owner_id` before ranking or pagination.
+
+priv fn ensure_fts() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE IF NOT EXISTS bookmark_search (bookmark_id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, title_l TEXT NOT NULL, url_l TEXT NOT NULL, summary_l TEXT NOT NULL, excerpt_l TEXT NOT NULL, notes_l TEXT NOT NULL, tags_l TEXT NOT NULL)".exec()?
+    let _ = sql"CREATE INDEX IF NOT EXISTS idx_bookmark_search_owner ON bookmark_search (owner_id)".exec()?
+}
+
+priv fn fts_upsert_bookmark(b: Bookmark) needs { sql.Db } fails { sql.Error } {
+    ensure_fts()?
+    let bid = b.id
+    let oid = b.owner_id
+    let title_l = std.text.lower(b.title)
+    let url_l = std.text.lower(b.url)
+    let summary_l = std.text.lower(b.summary)
+    let excerpt_l = std.text.lower(b.excerpt)
+    let notes_l = std.text.lower(b.notes)
+    let tags_l = std.text.lower(b.tags)
+    let _ = sql"INSERT OR REPLACE INTO bookmark_search (bookmark_id, owner_id, title_l, url_l, summary_l, excerpt_l, notes_l, tags_l) VALUES ($bid, $oid, $title_l, $url_l, $summary_l, $excerpt_l, $notes_l, $tags_l)".exec()?
+}
+
+priv fn fts_delete_bookmark(bookmark_id: i64) needs { sql.Db } fails { sql.Error } {
+    ensure_fts()?
+    let _ = sql"DELETE FROM bookmark_search WHERE bookmark_id = $bookmark_id".exec()?
+}
+
+priv fn query_tokens(raw: str) -> Vec<str> {
+    let lower = std.text.lower(raw)
+    let out: Vec<str> = []
+    let tok = ""
+    for i in 0u64..lower.len() {
+        let b = lower.byte(i)
+        if std.text.is_ascii_alnum(b) || b == 95u8 || b == 45u8 {
+            tok.push(std.text.from_utf8([b]) ?? "")
+        } else if !tok.is_empty() {
+            if !out.contains(tok) { out.push(tok.clone()) }
+            tok = ""
+        }
+    }
+    if !tok.is_empty() && !out.contains(tok) { out.push(tok) }
+    out
+}
+
+@derive(sql.Row)
+priv struct IdRow { id: i64 }
+
+@derive(sql.Row)
+priv struct SearchRow {
+    bookmark_id: i64,
+    title_l: str,
+    url_l: str,
+    summary_l: str,
+    excerpt_l: str,
+    notes_l: str,
+    tags_l: str,
+}
+
+priv fn fts_search_bookmarks(owner_id: i64, raw_query: str, limit: i64 = 50) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    ensure_fts()?
+    let tokens = query_tokens(raw_query)
+    if tokens.is_empty() { return [] }
+    let first = "%${tokens[0]}%"
+    let rows = sql"SELECT bookmark_id, title_l, url_l, summary_l, excerpt_l, notes_l, tags_l FROM bookmark_search WHERE owner_id = $owner_id AND (title_l LIKE $first OR tags_l LIKE $first OR notes_l LIKE $first OR summary_l LIKE $first OR url_l LIKE $first OR excerpt_l LIKE $first) LIMIT 200".query_as<SearchRow>()?
+    let scored: Vec<(i64, i64)> = []
+    for r in rows {
+        let score = 0i64
+        let matched_all = true
+        for tok in tokens {
+            let s = 0i64
+            if r.title_l.contains(tok) { s += 10 }
+            if r.tags_l.contains(tok) { s += 8 }
+            if r.notes_l.contains(tok) { s += 6 }
+            if r.summary_l.contains(tok) { s += 4 }
+            if r.url_l.contains(tok) { s += 3 }
+            if r.excerpt_l.contains(tok) { s += 2 }
+            if s == 0 {
+                matched_all = false
+                break
+            }
+            score += s
+        }
+        if matched_all { scored.push((score, r.bookmark_id)) }
+    }
+    // Simple descending insertion sort by relevance score.
+    let i = 1u64
+    while i < scored.len() {
+        let key = scored[i]
+        let j = i
+        while j > 0u64 && scored[j - 1u64].0 < key.0 {
+            scored[j] = scored[j - 1u64]
+            j -= 1u64
+        }
+        scored[j] = key
+        i += 1u64
+    }
+    let ids: Vec<i64> = []
+    for item in scored {
+        if ids.len().to_i64() >= limit { break }
+        ids.push(item.1)
+    }
+    ids
+}

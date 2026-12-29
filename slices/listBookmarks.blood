@@ -1,0 +1,91 @@
+// Rain vertical slice for GET /api/bookmarks (listBookmarks)
+namespace app
+
+priv fn allow_listBookmarks(user: Principal, _req: http.Request) -> bool needs { sql.Db } fails { sql.Error } {
+    user.id > 0
+}
+
+priv fn clamp_limit(raw: str, default_limit: i64 = 50) -> i64 {
+    if raw.is_empty() { return default_limit }
+    let n = (try std.text.parse_i64(raw)).ok() ?? default_limit
+    if n < 1 { return 1 }
+    if n > 100 { return 100 }
+    n
+}
+
+priv fn clamp_page(raw: str) -> i64 {
+    if raw.is_empty() { return 1 }
+    let n = (try std.text.parse_i64(raw)).ok() ?? 1
+    if n < 1 { 1 } else { n }
+}
+
+priv fn filtered_owner_bookmarks(actor: i64, q_text: str, view: str, shelf_id: i64, tag: str, limit: i64 = 50, page: i64 = 1) -> Vec<Bookmark> needs { sql.Db } fails { sql.Error } {
+    let offset = (page - 1) * limit
+    if !q_text.is_empty() {
+        let ids = fts_search_bookmarks(actor, q_text, limit + offset)?
+        let out: Vec<Bookmark> = []
+        let matched = 0i64
+        for id in ids {
+            let .Some(b) = find_bookmarks(id)? else { continue }
+            if b.owner_id != actor { continue }
+            if shelf_id > 0 && b.shelf_id != shelf_id { continue }
+            if !tag.is_empty() && !has_tag(b.tags, tag) { continue }
+            if view == "archived" && !b.is_archived { continue }
+            if view == "starred" && (!b.is_starred || b.is_archived) { continue }
+            if view == "unread" && (b.is_read || b.is_archived) { continue }
+            if view == "broken" && b.fetch_status != "broken" { continue }
+            if view == "inbox" && (b.shelf_id != 0 || b.is_archived) { continue }
+            if matched >= offset && out.len().to_i64() < limit {
+                out.push(b)
+            }
+            matched += 1
+        }
+        return out
+    }
+
+    let q = BookmarkQuery {}
+    q.eq_owner_id(actor)
+    if shelf_id > 0 { q.eq_shelf_id(shelf_id) }
+    if view == "archived" {
+        q.eq_is_archived(true)
+    } else if view == "starred" {
+        q.eq_is_starred(true)
+        q.eq_is_archived(false)
+    } else if view == "unread" {
+        q.eq_is_read(false)
+        q.eq_is_archived(false)
+    } else if view == "broken" {
+        q.eq_fetch_status("broken")
+    } else if view == "inbox" {
+        q.eq_shelf_id(0)
+        q.eq_is_archived(false)
+    } else {
+        q.eq_is_archived(false)
+    }
+    if !tag.is_empty() {
+        let pat = "%${std.text.lower(tag)}%"
+        q.filter(sql"LOWER(\"tags\") LIKE $pat")
+    }
+    q.order_created_at(true)
+    q.page(limit, offset)?
+    let rows = q.all()?
+    if tag.is_empty() { return rows }
+    let out: Vec<Bookmark> = []
+    for b in rows {
+        if has_tag(b.tags, tag) { out.push(b.clone()) }
+    }
+    out
+}
+
+priv fn handle_listBookmarks(_user: Principal, req: http.Request) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let owner_id = Authorized.actor().id
+    let q_text = query_param(req, "q").trim().clone()
+    let view = query_param(req, "view").trim().clone()
+    let tag = query_param(req, "tag").trim().clone()
+    let shelf_raw = query_param(req, "shelf_id").trim().clone()
+    let shelf_id = if shelf_raw.is_empty() { 0i64 } else { (try std.text.parse_i64(shelf_raw)).ok() ?? 0i64 }
+    let limit = clamp_limit(query_param(req, "limit").trim().clone(), 50)
+    let page = clamp_page(query_param(req, "page").trim().clone())
+    let items = filtered_owner_bookmarks(owner_id, q_text, view, shelf_id, tag, limit, page)?
+    http.Response.json(200, items)
+}

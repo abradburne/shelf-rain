@@ -1,0 +1,28 @@
+{#param item:BookmarkCard}
+<article class="{@item.card_class}" data-bookmark-id="{@item.id:i64}" data-title="{@item.title}" data-notes="{@item.notes}" data-tags="{@item.tags}" data-shelf-id="{@item.shelf_id:i64}" data-read="{@item.read_str}" data-starred="{@item.starred_str}" data-archived="{@item.archived_str}">
+  <div class="card-head">
+    <div>
+      <h3 class="card-title"><a href="{@item.safe_url:Url}" target="_blank" rel="noopener noreferrer">{@item.title}</a></h3>
+      <div class="card-meta">
+        <span>{@item.domain}</span>
+        <span class="badge {@item.status_class}">{@item.fetch_status}</span>
+        {#if item.has_shelf}<span>in {@item.shelf_name}</span>{/if}
+        {#if item.is_starred}<span>&#9733; Starred</span>{/if}
+      </div>
+    </div>
+  </div>
+  {#if item.has_summary}<p class="card-summary">{@item.summary}</p>{/if}
+  {#if item.has_notes}<div class="card-notes">{@item.notes}</div>{/if}
+  <div class="card-foot">
+    <div class="tag-cloud">
+      {#if item.has_tags}<span class="tag-pill">{@item.tags}</span>{/if}
+    </div>
+    <div class="card-actions">
+      <button type="button" class="btn btn-ghost" data-action="toggle-read">{#if item.is_read}Unread{#else}Read{/if}</button>
+      <button type="button" class="btn btn-ghost" data-action="toggle-star">{#if item.is_starred}Unstar{#else}Star{/if}</button>
+      <button type="button" class="btn btn-ghost" data-action="toggle-archive">{#if item.is_archived}Unarchive{#else}Archive{/if}</button>
+      <button type="button" class="btn btn-ghost" data-action="refetch">Refetch</button>
+      <button type="button" class="btn btn-ghost btn-danger" data-action="delete">Delete</button>
+    </div>
+  </div>
+</article>
