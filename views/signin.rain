@@ -2,7 +2,7 @@
   <div class="auth-card">
     <h1>Shelf</h1>
     <p>Personal read-it-later library with SSRF-safe archiving, instant full-text search, and shareable shelves.</p>
-    <form method="post" action="/auth/login" data-rain-form>
+    <form method="post" action="/auth/login" data-rain-form data-redirect="/">
       {+csrf}
       <label for="login-name">Account name</label>
       <input id="login-name" class="input" name="name" autocomplete="username" required>

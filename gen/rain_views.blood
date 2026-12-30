@@ -578,7 +578,7 @@ priv fn append_view_logout_props(mut buf: html.Buffer, p: ViewLogout) {
 }
 
 priv fn view_signin(v_csrf: Markup, v_signup_form: Markup) -> Markup {
-    let buf = html.Buffer.with_capacity(712u64 + v_csrf.as_str().len() + v_signup_form.as_str().len())
+    let buf = html.Buffer.with_capacity(730u64 + v_csrf.as_str().len() + v_signup_form.as_str().len())
     append_view_signin(mut buf, v_csrf, v_signup_form)
     Markup.from_safe(buf.finish())
 }
@@ -588,7 +588,7 @@ priv fn append_view_signin(mut buf: html.Buffer, v_csrf: Markup, v_signup_form: 
   <div class="auth-card">
     <h1>Shelf</h1>
     <p>Personal read-it-later library with SSRF-safe archiving, instant full-text search, and shareable shelves.</p>
-    <form method="post" action="/auth/login" data-rain-form>
+    <form method="post" action="/auth/login" data-rain-form data-redirect="/">
       "#####)
     buf.html(v_csrf.safe)
     buf.raw_trusted(r#####"
@@ -624,4 +624,4 @@ priv fn append_view_signin_props(mut buf: html.Buffer, p: ViewSignin) {
 
 priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'sha256-XLNeZ//z02e2r/jX0wtUgs1eZ2Fg/JbMdozZxrwVHWg='; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
 
-priv const VIEW_VERSION: str = "aa1c858353ac14ee0b192f0ef50e728e8af968c1f5addb281d22ea7f0eba3128"
+priv const VIEW_VERSION: str = "5f19840a20ee589ab7d41180c6a370d03ac2540adbb132e5353593aa9e566ec5"
