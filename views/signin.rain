@@ -8,6 +8,7 @@
       <input id="login-name" class="input" name="name" autocomplete="username" required>
       <label for="login-pass">Password</label>
       <input id="login-pass" class="input" name="password" type="password" autocomplete="current-password" required>
+      <label class="auth-remember"><input type="checkbox" name="remember" value="1" checked> Remember me for 30 days</label>
       <div class="auth-actions">
         <button class="btn btn-primary" type="submit">Sign in</button>
         {+signup_form}

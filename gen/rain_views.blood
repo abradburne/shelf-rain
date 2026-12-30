@@ -440,7 +440,7 @@ priv fn append_view_home_props(mut buf: html.Buffer, p: ViewHome) {
 }
 
 priv fn view_layout(v_content: Markup, v_flash: str, v_runtime: Markup, v_title: str) -> Markup {
-    let buf = html.Buffer.with_capacity(6957u64 + v_title.len() + v_flash.len() + v_content.as_str().len() + v_runtime.as_str().len())
+    let buf = html.Buffer.with_capacity(7180u64 + v_title.len() + v_flash.len() + v_content.as_str().len() + v_runtime.as_str().len())
     append_view_layout(mut buf, v_content, v_flash, v_runtime, v_title)
     Markup.from_safe(buf.finish())
 }
@@ -511,6 +511,8 @@ a{color:inherit}
 .auth-card p{margin:0 0 18px;color:var(--muted);font-size:14px}
 .auth-card label{display:block;font-size:13px;font-weight:600;margin:12px 0 5px}
 .auth-card label input{margin-top:5px}
+.auth-card label.auth-remember{display:flex;align-items:center;gap:8px;margin:14px 0 0;font-weight:500;color:var(--muted);cursor:pointer}
+.auth-card label.auth-remember input{width:auto;margin:0;accent-color:var(--accent)}
 .auth-actions{display:flex;flex-direction:column;gap:9px;margin-top:18px}
 .auth-actions button{width:100%;display:inline-flex;align-items:center;justify-content:center;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:600 14px/1.2 system-ui;cursor:pointer;transition:background .12s,border-color .12s}
 .auth-actions button:hover{background:#f3efe9}
@@ -578,7 +580,7 @@ priv fn append_view_logout_props(mut buf: html.Buffer, p: ViewLogout) {
 }
 
 priv fn view_signin(v_csrf: Markup, v_signup_form: Markup) -> Markup {
-    let buf = html.Buffer.with_capacity(730u64 + v_csrf.as_str().len() + v_signup_form.as_str().len())
+    let buf = html.Buffer.with_capacity(855u64 + v_csrf.as_str().len() + v_signup_form.as_str().len())
     append_view_signin(mut buf, v_csrf, v_signup_form)
     Markup.from_safe(buf.finish())
 }
@@ -596,6 +598,7 @@ priv fn append_view_signin(mut buf: html.Buffer, v_csrf: Markup, v_signup_form: 
       <input id="login-name" class="input" name="name" autocomplete="username" required>
       <label for="login-pass">Password</label>
       <input id="login-pass" class="input" name="password" type="password" autocomplete="current-password" required>
+      <label class="auth-remember"><input type="checkbox" name="remember" value="1" checked> Remember me for 30 days</label>
       <div class="auth-actions">
         <button class="btn btn-primary" type="submit">Sign in</button>
         "#####)
@@ -622,6 +625,6 @@ priv fn append_view_signin_props(mut buf: html.Buffer, p: ViewSignin) {
 }
 
 
-priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'sha256-XLNeZ//z02e2r/jX0wtUgs1eZ2Fg/JbMdozZxrwVHWg='; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
+priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'sha256-QKw87rN69ZIOKIR/dCynVxR2rhNg3s8z15i0uPf8Fr0='; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
 
-priv const VIEW_VERSION: str = "5f19840a20ee589ab7d41180c6a370d03ac2540adbb132e5353593aa9e566ec5"
+priv const VIEW_VERSION: str = "d46afb4766fac3cc0a97f66dc649b902f545b33b61cb66cb512842abc88feb3c"

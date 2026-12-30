@@ -121,11 +121,15 @@ test "scope and account set normalization" {
     assert !can_manage(pair)
 }
 
+priv const SESSION_TTL: i64 = 28800
+priv const REMEMBER_TTL: i64 = 2592000
+
 @derive(std.Json)
 priv struct Credentials {
     name: str,
     password: str,
     invitation: Option<str> = .None,
+    remember: bool = false,
 }
 
 @derive(sql.Row)
@@ -161,12 +165,12 @@ priv fn lock_identity(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error
 
 // The salt changes on every password reset. Never publish a session from a
 // password check that completed against an older credential.
-priv fn start_access(token: str, id: i64, verified_salt: str, now: i64, database: bool) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn start_access(token: str, id: i64, verified_salt: str, now: i64, database: bool, ttl: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> bool {
         provide { sql.InTx(tx.id()) } {
             let .Some(current) = lock_identity(id)? else { return false }
             if current != verified_salt || !active_account(id)? { return false }
-            let expires = now+28800
+            let expires = now+ttl
             let _ = sql"DELETE FROM rain_access WHERE expires <= $now".exec()?
             if database {
                 let _ = sql"DELETE FROM rain_sessions WHERE expires <= $now".exec()?
@@ -281,7 +285,7 @@ priv struct AccessStatus {
 
 priv fn access_status(id: i64, now: i64) -> Option<AccessStatus> needs { sql.Db } fails { sql.Error } {
     let idle = now-1800
-    let .Some(counts) = sql"SELECT (SELECT count(*) FROM rain_suspended WHERE account_id=a.id) AS suspensions,(SELECT count(*) FROM rain_access WHERE account_id=a.id AND expires>$now AND seen_at>$idle) AS grants,(SELECT count(*) FROM rain_recoveries WHERE account_id=a.id AND expires>$now) AS pending FROM rain_accounts a WHERE a.id=$id".query_opt<AccessCounts>()? else { return .None }
+    let .Some(counts) = sql"SELECT (SELECT count(*) FROM rain_suspended WHERE account_id=a.id) AS suspensions,(SELECT count(*) FROM rain_access WHERE account_id=a.id AND expires>$now AND (seen_at>$idle OR expires>$now+28800)) AS grants,(SELECT count(*) FROM rain_recoveries WHERE account_id=a.id AND expires>$now) AS pending FROM rain_accounts a WHERE a.id=$id".query_opt<AccessCounts>()? else { return .None }
     .Some(AccessStatus { account_id:id, suspended:counts.suspensions > 0, unexpired_grants:counts.grants, recovery_pending:counts.pending > 0 })
 }
 
@@ -665,6 +669,7 @@ priv fn fingerprint(raw: str) -> str { std.enc.hex_32(std.crypto.sha256(raw)) }
 
 pub service Sessions {
     fn issue(id: i64, verified_salt: str) -> Option<str> fails { sql.Error }
+    fn issue_ttl(id: i64, verified_salt: str, ttl: i64) -> Option<str> fails { sql.Error }
     fn resolve(raw: str, refresh: bool) -> Option<Principal> fails { sql.Error }
     fn revoke(raw: str) fails { sql.Error }
 }
@@ -674,14 +679,21 @@ priv layer DatabaseSessions: Sessions needs { sql.Db, std.sys.Clock, std.sys.Ran
         let raw = nonce()?
         let token = fingerprint(raw)
         let now = web_now()
-        if !start_access(token,id,verified_salt,now,true)? { return .None }
+        if !start_access(token,id,verified_salt,now,true,SESSION_TTL)? { return .None }
+        .Some(raw)
+    }
+    fn issue_ttl(id: i64, verified_salt: str, ttl: i64) -> Option<str> fails { sql.Error } {
+        let raw = nonce()?
+        let token = fingerprint(raw)
+        let now = web_now()
+        if !start_access(token,id,verified_salt,now,true,ttl)? { return .None }
         .Some(raw)
     }
     fn resolve(raw: str, refresh: bool) -> Option<Principal> fails { sql.Error } {
         if raw.len() != 64 { return .None }
         let token = fingerprint(raw)
         let now = web_now()
-        let row = sql"SELECT a.id AS id, a.name AS name,t.seen_at AS seen_at FROM rain_accounts a JOIN rain_sessions s ON a.id=s.account_id JOIN rain_access t ON t.account_id=a.id AND t.token=s.token WHERE s.token=$token AND s.expires>$now AND t.expires>$now AND t.seen_at>$now-1800 AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=a.id)".query_opt<ActiveSession>()?
+        let row = sql"SELECT a.id AS id, a.name AS name,t.seen_at AS seen_at FROM rain_accounts a JOIN rain_sessions s ON a.id=s.account_id JOIN rain_access t ON t.account_id=a.id AND t.token=s.token WHERE s.token=$token AND s.expires>$now AND t.expires>$now AND (t.seen_at>$now-1800 OR t.expires>$now+28800) AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=a.id)".query_opt<ActiveSession>()?
         resolved_session(row,token,now,refresh)?
     }
     fn revoke(raw: str) fails { sql.Error } {
@@ -717,8 +729,14 @@ priv fn open_session(key: [u8], raw: str) -> Option<Claims> {
 priv layer CookieSessions(move key: Vec<u8>): Sessions needs { sql.Db, std.sys.Clock, std.sys.Random } {
     fn issue(id: i64, verified_salt: str) -> Option<str> fails { sql.Error } {
         let now = web_now()
-        let raw = seal_session(key, Claims { id, expires: now + 28800 })?
-        if !start_access(fingerprint(raw),id,verified_salt,now,false)? { return .None }
+        let raw = seal_session(key, Claims { id, expires: now + SESSION_TTL })?
+        if !start_access(fingerprint(raw),id,verified_salt,now,false,SESSION_TTL)? { return .None }
+        .Some(raw)
+    }
+    fn issue_ttl(id: i64, verified_salt: str, ttl: i64) -> Option<str> fails { sql.Error } {
+        let now = web_now()
+        let raw = seal_session(key, Claims { id, expires: now + ttl })?
+        if !start_access(fingerprint(raw),id,verified_salt,now,false,ttl)? { return .None }
         .Some(raw)
     }
     fn resolve(raw: str, refresh: bool) -> Option<Principal> fails { sql.Error } {
@@ -727,7 +745,7 @@ priv layer CookieSessions(move key: Vec<u8>): Sessions needs { sql.Db, std.sys.C
         if c.expires <= now { return .None }
         let token = fingerprint(raw)
         let id = c.id
-        let row = sql"SELECT a.id AS id,a.name AS name,t.seen_at AS seen_at FROM rain_accounts a JOIN rain_access t ON t.account_id=a.id WHERE a.id=$id AND t.token=$token AND t.seen_at>$now-1800 AND t.expires>$now AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$id)".query_opt<ActiveSession>()?
+        let row = sql"SELECT a.id AS id,a.name AS name,t.seen_at AS seen_at FROM rain_accounts a JOIN rain_access t ON t.account_id=a.id WHERE a.id=$id AND t.token=$token AND (t.seen_at>$now-1800 OR t.expires>$now+28800) AND t.expires>$now AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$id)".query_opt<ActiveSession>()?
         resolved_session(row,token,now,refresh)?
     }
     fn revoke(raw: str) fails { sql.Error } {
@@ -760,8 +778,8 @@ priv fn csrf_reply(req: http.Request, raw: str) -> http.Response needs { Cookies
     response.with_header("Set-Cookie",browser_cookie("rain_csrf",seed,1800))
 }
 
-priv const BROWSER_HASH: str = "98959e9204a4655b"
-priv const BROWSER_PATH: str = "/_rain/browser.98959e9204a4655b.js"
+priv const BROWSER_HASH: str = "e998ae153e268d9b"
+priv const BROWSER_PATH: str = "/_rain/browser.e998ae153e268d9b.js"
 
 priv const BROWSER: str = r####"(() => {
   addEventListener('pageshow',event=>{if(event.persisted)location.reload()})
@@ -796,6 +814,7 @@ priv const BROWSER: str = r####"(() => {
     delete data._csrf
     delete data._idempotency
     if(action.pathname==='/auth/login')delete data.invitation
+    if((action.pathname==='/auth/login'||action.pathname==='/auth/register')&&'remember' in data)data.remember=Boolean(data.remember)&&data.remember!=='false'&&data.remember!=='0'
     const method=form.dataset.method||'POST'
     const headers={'Content-Type':'application/json','X-Rain-Form':(form.dataset.redirect||form.dataset.visit)?'navigate':'true'}
     const keys=fields.getAll('_idempotency'),field=form.elements.namedItem('_idempotency')
@@ -1208,9 +1227,9 @@ pub fn write_once<T>(
         let grant = if sql.Db.dialect() is .Postgres {
             // Take account and grant locks in operator order. Shared locks let
             // independent writes proceed while serializing grant revocation.
-            tx.scalar_opt<i64>(sql"SELECT a.id FROM rain_accounts a JOIN rain_access t ON a.id=t.account_id WHERE a.id=$account AND t.token=$session AND t.expires>$now AND t.seen_at>$now-1800 AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$account) FOR KEY SHARE OF a,t")?
+            tx.scalar_opt<i64>(sql"SELECT a.id FROM rain_accounts a JOIN rain_access t ON a.id=t.account_id WHERE a.id=$account AND t.token=$session AND t.expires>$now AND (t.seen_at>$now-1800 OR t.expires>$now+28800) AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$account) FOR KEY SHARE OF a,t")?
         } else {
-            tx.scalar_opt<i64>(sql"SELECT account_id FROM rain_access WHERE token=$session AND account_id=$account AND expires>$now AND seen_at>$now-1800 AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$account)")?
+            tx.scalar_opt<i64>(sql"SELECT account_id FROM rain_access WHERE token=$session AND account_id=$account AND expires>$now AND (seen_at>$now-1800 OR expires>$now+28800) AND NOT EXISTS (SELECT 1 FROM rain_suspended WHERE account_id=$account)")?
         }
         if grant.is_none() { return .Denied }
         token = fingerprint("rain/write/key/$account/$operation/$raw")
@@ -1481,7 +1500,7 @@ priv fn credential_json<T: std.Json>(req: http.Request) -> Option<T> {
     let seen: Vec<str> = []
     while fields.next(root) is .Some(entry) {
         let key = entry.key_str()
-        if key != "name" && key != "password" && key != "invitation" && key != "code" { continue }
+        if key != "name" && key != "password" && key != "invitation" && key != "code" && key != "remember" { continue }
         if seen.contains(key) { return .None }
         seen.push(key.clone())
     }
@@ -1535,7 +1554,8 @@ priv fn authenticate(req: http.Request, register: bool, registration: str) -> ht
     if register && registration != "open" && registration != "invite" { return http.Response.error_json(403,"registration","Registration is closed") }
     let c = if form_request(req) {
         let pairs = form_fields(req)
-        Credentials { name: form_value(pairs,"name") ?? "", password: form_value(pairs,"password") ?? "", invitation:form_value(pairs,"invitation") }
+        let rem = form_value(pairs,"remember") ?? ""
+        Credentials { name: form_value(pairs,"name") ?? "", password: form_value(pairs,"password") ?? "", invitation:form_value(pairs,"invitation"), remember: rem == "1" || rem == "true" || rem == "on" }
     } else { credential_json<Credentials>(req) ?? return http.Response.error_json(400,"credentials","Expected name and password") }
     let name = c.name.trim()
     let fields = Validation {}
@@ -1570,7 +1590,8 @@ priv fn authenticate(req: http.Request, register: bool, registration: str) -> ht
         id = candidate.id
     }
     if id == 0 { return http.Response.error_json(403,"invitation","A valid invitation is required") }
-    let issued = match try Sessions.issue(id,verified_salt) {
+    let ttl = if c.remember { REMEMBER_TTL } else { SESSION_TTL }
+    let issued = match try Sessions.issue_ttl(id,verified_salt,ttl) {
         .Ok(v) => v,
         .Err(err) => {
             if register {
@@ -1587,7 +1608,8 @@ priv fn authenticate(req: http.Request, register: bool, registration: str) -> ht
         optional_flash(fingerprint("session/$raw"),if register { "Account created" } else { "Signed in" })
     }
     let response = if form_request(req) { http.Response.empty(303).with_header("Location","/") } else { http.Response.json(200, Principal { id, name: display_name }) }
-    clear_guest(response.with_header("Set-Cookie",browser_cookie("rain_session",raw,28800)))
+    let cookie_ttl = if c.remember { 2592000u64 } else { 28800u64 }
+    clear_guest(response.with_header("Set-Cookie",browser_cookie("rain_session",raw,cookie_ttl)))
 }
 
 pub fn forbidden() -> http.Response { http.Response.error_json(403,"forbidden","Access denied") }
@@ -2439,6 +2461,13 @@ priv fn exercise_access() needs { sql.Db, Sessions, std.sys.Clock } fails { sql.
     let .Some(current) = Sessions.issue(1,"sample")? else { fail sql.Error.Internal }
     manage_access("revoke",1)?
     assert Sessions.resolve(current,false)?.is_none()
+    let .Some(remembered) = Sessions.issue_ttl(1,"sample",REMEMBER_TTL)? else { fail sql.Error.Internal }
+    let day_ago = web_now()-86400
+    let rtok = fingerprint(remembered)
+    let _ = sql"UPDATE rain_access SET seen_at=$day_ago WHERE token=$rtok".exec()?
+    assert Sessions.resolve(remembered,false)?.is_some()
+    manage_access("revoke",1)?
+    assert Sessions.resolve(remembered,false)?.is_none()
     let .Some(fresh) = Sessions.issue(1,"sample")? else { fail sql.Error.Internal }
     manage_access("reset",0)?
     assert Sessions.resolve(fresh,false)?.is_none()
